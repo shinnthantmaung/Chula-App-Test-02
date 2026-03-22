@@ -1,0 +1,262 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AI PPE Detection (Webcam)</title>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            background-color: #f4f4f9;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            min-height: 100vh;
+            margin: 0;
+            padding: 20px;
+        }
+
+        h1 {
+            color: #333;
+            margin-bottom: 20px;
+        }
+
+        #startBtn {
+            padding: 12px 24px;
+            font-size: 16px;
+            font-weight: bold;
+            color: white;
+            background-color: #007bff;
+            border: none;
+            border-radius: 8px;
+            cursor: pointer;
+            margin-bottom: 20px;
+            box-shadow: 0 4px 6px rgba(0,0,0,0.1);
+            transition: background-color 0.2s;
+        }
+
+        #startBtn:hover {
+            background-color: #0056b3;
+        }
+
+        #startBtn:disabled {
+            background-color: #ccc;
+            cursor: not-allowed;
+        }
+
+        .video-container {
+            position: relative;
+            width: 100%;
+            max-width: 800px;
+            background: #000;
+            border-radius: 12px;
+            overflow: hidden;
+            box-shadow: 0 10px 20px rgba(0,0,0,0.2);
+            display: flex;
+            justify-content: center;
+            align-items: center;
+        }
+
+        #video {
+            width: 100%;
+            display: block;
+        }
+
+        #canvas {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none; /* Let clicks pass through if needed */
+        }
+    </style>
+</head>
+<body>
+
+    <h1>AI PPE Detection (Webcam)</h1>
+    <div style="display: flex; gap: 10px; margin-bottom: 20px;">
+        <button id="backBtn" style="padding: 12px 24px; font-size: 16px; font-weight: bold; color: #333; background-color: #e2e8f0; border: none; border-radius: 8px; cursor: pointer; box-shadow: 0 4px 6px rgba(0,0,0,0.1); transition: background-color 0.2s;" onclick="window.location.href='index.html'">🔙 Back to Dashboard</button>
+        <button id="startBtn">▶️ Start Webcam</button>
+    </div>
+
+    <!-- PPE Alarm Audio & UI -->
+    <audio id="alarmSound" src="https://www.soundjay.com/buttons/beep-07.wav" preload="auto"></audio>
+    <div id="warningBox" style="
+      display:none;
+      position:fixed;
+      top:20px;
+      left:50%;
+      transform:translateX(-50%);
+      background:#ef4444;
+      color:white;
+      padding:15px 30px;
+      font-size:20px;
+      font-weight:bold;
+      border-radius:10px;
+      z-index:9999;
+      box-shadow: 0 10px 25px rgba(239, 68, 68, 0.5);
+    ">
+      ⚠️ PPE VIOLATION DETECTED!
+    </div>
+
+    <div class="video-container">
+        <video id="video" autoplay playsinline muted></video>
+        <canvas id="canvas"></canvas>
+    </div>
+
+    <script>
+        document.addEventListener("DOMContentLoaded", () => {
+            const startBtn = document.getElementById("startBtn");
+            const video = document.getElementById("video");
+            const canvas = document.getElementById("canvas");
+            const ctx = canvas.getContext("2d");
+
+            let webcamStream = null;
+            let detectionInterval = null;
+
+            startBtn.addEventListener("click", async () => {
+                try {
+                    // 1. Request Camera Permission
+                    webcamStream = await navigator.mediaDevices.getUserMedia({
+                        video: true,
+                        audio: false
+                    });
+
+                    // 2. Attach Stream
+                    video.srcObject = webcamStream;
+                    await video.play();
+
+                    startBtn.disabled = true;
+                    startBtn.textContent = "Webcam Active";
+
+                    // 3. Start loop
+                    startDetectionLoop(video);
+
+                } catch (error) {
+                    console.error("Camera error:", error);
+                    alert("Please allow camera access. Check permissions or ensure you are running on localhost/HTTPS.");
+                }
+            });
+
+            function startDetectionLoop(videoElem) {
+                // Hidden canvas used simply to extract base64 blob images from the video tags
+                const offscreenCanvas = document.createElement("canvas");
+                const offCtx = offscreenCanvas.getContext("2d");
+
+                detectionInterval = setInterval(async () => {
+                    if (videoElem.videoWidth === 0 || videoElem.videoHeight === 0) return;
+
+                    offscreenCanvas.width = videoElem.videoWidth;
+                    offscreenCanvas.height = videoElem.videoHeight;
+                    
+                    offCtx.drawImage(videoElem, 0, 0, offscreenCanvas.width, offscreenCanvas.height);
+
+                    offscreenCanvas.toBlob(async (blob) => {
+                        if (!blob) return;
+
+                        const formData = new FormData();
+                        formData.append("file", blob);
+
+                        try {
+                            const response = await fetch(
+                                "https://detect.roboflow.com/chula-ai-1/21?api_key=GA1fs9ton6PY1wPhHbWQ",
+                                {
+                                    method: "POST",
+                                    body: formData
+                                }
+                            );
+
+                            const result = await response.json();
+                            drawBoxes(result, videoElem);
+                            
+                            if (result && result.predictions) {
+                                checkPPE(result.predictions);
+                            }
+
+                        } catch (err) {
+                            console.error("API error during detection:", err);
+                        }
+                    }, "image/jpeg", 0.8);
+
+                }, 2000); // 2 seconds
+            }
+
+            let lastAlarmTime = 0;
+            function checkPPE(predictions) {
+                let hasPerson = false;
+                let hasHelmet = false;
+                let hasVest = false;
+
+                predictions.forEach(p => {
+                    if (p.class === "person") hasPerson = true;
+                    if (p.class === "helmet") hasHelmet = true;
+                    if (p.class === "vest") hasVest = true;
+                });
+
+                if (hasPerson && (!hasHelmet || !hasVest)) {
+                    triggerAlarm();
+                }
+            }
+
+            function triggerAlarm() {
+                const now = Date.now();
+                if (now - lastAlarmTime < 5000) return;
+                lastAlarmTime = now;
+
+                const alarm = document.getElementById("alarmSound");
+                if (alarm) {
+                    alarm.play().catch(e => console.log("Audio play blocked natively by browser:", e));
+                }
+
+                const warning = document.getElementById("warningBox");
+                if (warning) {
+                    warning.style.display = "block";
+                    setTimeout(() => {
+                        warning.style.display = "none";
+                    }, 3000);
+                }
+            }
+
+            function drawBoxes(result, videoElem) {
+                // Match the visible overlay canvas precisely to the video's internal rendered pixel map
+                canvas.width = videoElem.videoWidth;
+                canvas.height = videoElem.videoHeight;
+
+                // Clear previous drawings
+                ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+                if (!result || !result.predictions) return;
+
+                result.predictions.forEach(p => {
+                    // Draw Red Box
+                    ctx.beginPath();
+                    ctx.strokeStyle = "red";
+                    ctx.lineWidth = Math.max(2, canvas.width / 300); // Scale line width dynamically if HD
+
+                    const boxX = p.x - p.width / 2;
+                    const boxY = p.y - p.height / 2;
+
+                    ctx.strokeRect(boxX, boxY, p.width, p.height);
+
+                    // Draw Label Background
+                    const labelText = p.class + " " + (p.confidence * 100).toFixed(1) + "%";
+                    ctx.font = `${Math.max(16, canvas.width / 50)}px Arial`;
+                    
+                    const textMetrics = ctx.measureText(labelText);
+                    const textWidth = textMetrics.width;
+                    const textHeight = parseInt(ctx.font, 10);
+
+                    ctx.fillStyle = "red";
+                    ctx.fillRect(boxX, boxY - textHeight - 4, textWidth + 8, textHeight + 4);
+
+                    // Draw Label Text
+                    ctx.fillStyle = "white";
+                    ctx.fillText(labelText, boxX + 4, boxY - 4);
+                });
+            }
+        });
+    </script>
+</body>
+</html>
